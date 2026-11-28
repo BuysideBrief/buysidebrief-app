@@ -40,7 +40,10 @@ module.exports = async function handler(req, res) {
     try {
       const toDate = new Date().toISOString().slice(0, 10);
       const fromDate = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
-      notable = excludeFeaturedPicks(await getNotableForRange(fromDate, toDate), weekPicks);
+      // Largest buys first, so the 8 rows the email shows (and the AI intro
+      // sees) are the biggest of the week, not just the most recent.
+      notable = excludeFeaturedPicks(await getNotableForRange(fromDate, toDate), weekPicks)
+        .sort((a, b) => Number(b.buyValue || 0) - Number(a.buyValue || 0));
     } catch (e) {
       console.error('Notable range fetch failed (non-fatal):', e.message);
     }

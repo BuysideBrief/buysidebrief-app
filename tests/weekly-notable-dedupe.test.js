@@ -121,6 +121,9 @@ describe('weekly email', () => {
     entryDate: '2026-11-23',
   };
 
+  // The TEAM overlap comes from the 3-day lookback re-fetching a filing that was
+  // picked the day before: dampenRepeatInsiders zeroes its score, so it
+  // qualifies as notable with the same summary (value and shares) as the pick.
   test('a notable buy that is already a featured pick this week is dropped', () => {
     const notable = [
       rec({ ticker: 'TEAM', ownerName: 'Cannon-Brookes Michael', ownerCik: '0001000003', buyValue: 1_800_000, buyShares: 9_000, accessionNumber: 'acc-team-1', date: '2026-11-24' }),
@@ -159,6 +162,19 @@ describe('weekly AI intro', () => {
     expect(prompt).toContain('$COHR (PAGLIUCA STEPHEN G, $34.7M)');
     expect(prompt).toMatch(/largest/i);
     expect(prompt).toContain('Also notable');
+  });
+
+  test('largest buy is found even when it is past the 8 notable buys listed', () => {
+    const many = Array.from({ length: 8 }, (_, i) =>
+      rec({ ticker: `T${i}`, ownerCik: `c${i}`, buyValue: 200_000, accessionNumber: `a${i}`, date: '2026-11-27' })
+    );
+    many.push(rec({ ticker: 'BIG', ownerName: 'Big Buyer', ownerCik: 'cbig', buyValue: 50_000_000, accessionNumber: 'abig', date: '2026-11-21' }));
+    const prompt = buildWeeklyDeepDivePrompt(picks, null, many);
+    expect(prompt).toContain('$BIG (Big Buyer, $50.0M)');
+  });
+
+  test('string buy values compare as numbers', () => {
+    expect(findLargestBuy([{ ticker: 'A', buyValue: '900000' }, { ticker: 'B', buyValue: '1500000' }], []).ticker).toBe('B');
   });
 
   test('prompt still works with no notable buys', () => {
