@@ -13,7 +13,7 @@ const { formatValue } = require('../lib/signal-scorer');
 const { getTimingPhrase, UNSUBSCRIBE_URL_TAG } = require('../lib/email-formatter');
 const { generateWeeklyDeepDive } = require('../lib/ai-content');
 const { getRedisOrNoop } = require('../lib/redis');
-const { getNotableForRange } = require('../lib/notable');
+const { getNotableForRange, excludeFeaturedPicks } = require('../lib/notable');
 
 const kv = getRedisOrNoop();
 
@@ -40,7 +40,7 @@ module.exports = async function handler(req, res) {
     try {
       const toDate = new Date().toISOString().slice(0, 10);
       const fromDate = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
-      notable = await getNotableForRange(fromDate, toDate);
+      notable = excludeFeaturedPicks(await getNotableForRange(fromDate, toDate), weekPicks);
     } catch (e) {
       console.error('Notable range fetch failed (non-fatal):', e.message);
     }
@@ -48,7 +48,7 @@ module.exports = async function handler(req, res) {
     // Generate AI weekly deep dive
     let deepDive = null;
     try {
-      deepDive = await generateWeeklyDeepDive(weekPicks, scorecard);
+      deepDive = await generateWeeklyDeepDive(weekPicks, scorecard, notable);
     } catch (e) {
       console.error('Weekly deep dive generation failed:', e.message);
     }
