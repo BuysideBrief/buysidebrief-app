@@ -489,7 +489,8 @@ describe('split adjustment', () => {
     };
     mockKv.zrange.mockResolvedValue([id]);
     mockKv.get.mockImplementation(async key => (key === id ? pick : null));
-    getQuote.mockResolvedValue({ price: 11.5 }); // 1-for-10 reverse split overnight
+    // 1-for-10 reverse split effective Dec 9; quote is the Dec 9 close
+    getQuote.mockResolvedValue({ price: 11.5, timestamp: Date.parse('2026-12-09T21:00:00Z') / 1000 });
     getSplits.mockResolvedValueOnce({ splits: [{ date: '2026-12-09', from: 10, to: 1 }], source: 'finnhub' });
 
     await updateAllReturns();
@@ -499,9 +500,62 @@ describe('split adjustment', () => {
     expect(saved.entryPrice).toBe(10);
     expect(saved.currentReturn).toBe(15);
     expect(saved.return30d).toBe(5); // snapshotted before the split, left alone
-    expect(mockKv.set).toHaveBeenCalledWith('meta:splits:ZZZ', expect.objectContaining({
-      splits: [{ date: '2026-12-09', from: 10, to: 1 }],
-    }));
+    const cacheWrite = mockKv.set.mock.calls.find(c => c[0] === 'meta:splits:ZZZ');
+    expect(cacheWrite[1].splits).toEqual([{ date: '2026-12-09', from: 10, to: 1 }]);
+    expect(cacheWrite[1].recheckUntil).toBeUndefined();
+  });
+
+  test('a jump with no split found is rechecked on later runs', async () => {
+    const id = 'pick:YYY:2026-10-01:000124';
+    const base = {
+      ticker: 'YYY', entryPrice: 5, entryDate: '2026-10-01', currentPrice: 5,
+      currentReturn: 0, return30d: null, return60d: null, return90d: null, lastUpdated: '2026-12-08T11:00:00Z',
+    };
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.get.mockImplementation(async key => (key === id ? base : null));
+    getQuote.mockResolvedValue({ price: 50 });
+    getSplits.mockResolvedValueOnce({ splits: [], source: 'none' }); // provider down
+
+    await updateAllReturns();
+    const first = mockKv.set.mock.calls.find(c => c[0] === 'meta:splits:YYY')[1];
+    expect(first.recheckUntil).toBeDefined();
+
+    // Next run: no jump any more (price already stored at 50), but the recheck fires
+    jest.clearAllMocks();
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.get.mockImplementation(async key => (key === id ? { ...base, currentPrice: 50 } : null));
+    mockKv.mget.mockResolvedValue([first]);
+    getQuote.mockResolvedValue({ price: 50 });
+    getSplits.mockResolvedValueOnce({ splits: [{ date: '2026-12-01', from: 10, to: 1 }], source: 'alphavantage' });
+
+    await updateAllReturns();
+    expect(getSplits).toHaveBeenCalledTimes(1);
+    const saved = pipelineSetCalls().find(c => c[0] === id)[1];
+    expect(saved.entryPrice).toBe(50);
+    expect(saved.currentReturn).toBe(0);
+  });
+
+  test('a known split is not applied to a pre-market quote from the day before the ex-date', async () => {
+    mockKv.zrange.mockResolvedValue([labId]);
+    mockKv.get.mockImplementation(async key => (key === labId ? {
+      ...labPick(), currentPrice: 0.62, currentReturn: 1.64, lastUpdated: '2026-11-27T11:00:00Z',
+    } : null));
+    // Run on Nov 30 before the open: the quote is still Friday Nov 27's pre-split close
+    getQuote.mockResolvedValue({ price: 0.66, timestamp: Date.parse('2026-11-27T18:00:00Z') / 1000 });
+
+    await updateAllReturns();
+    const saved = pipelineSetCalls().find(c => c[0] === labId)[1];
+    expect(saved.entryPrice).toBe(0.61);
+    expect(saved.priceDate).toBe('2026-11-27');
+  });
+
+  test('a cache row with a bad shape does not break the run', async () => {
+    mockKv.zrange.mockResolvedValue([labId]);
+    mockKv.get.mockImplementation(async key => (key === labId ? labPick() : null));
+    mockKv.mget.mockResolvedValue([{ splits: 'garbage' }]);
+    getQuote.mockResolvedValue({ price: 23.12 });
+
+    expect(await updateAllReturns()).toBe(1);
   });
 
   test('ordinary moves do not trigger a split lookup', async () => {

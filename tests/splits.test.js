@@ -5,6 +5,7 @@
 const {
   applySplits,
   correctStoredPick,
+  quoteTradingDate,
   looksLikeSplitJump,
   mergeSplits,
   normalizeFinnhubSplits,
@@ -93,6 +94,25 @@ describe('applySplits', () => {
     expect(pick.return90d).toBe(10);
   });
 
+  test('the same split reported a day apart by two sources is applied once', () => {
+    const { pick } = applySplits(lab(), [
+      { date: '2026-11-30', from: 35, to: 1 },
+      { date: '2026-12-01', from: 35, to: 1 },
+    ], '2026-12-09');
+    expect(pick.entryPrice).toBeCloseTo(21.35, 6);
+    // ...and a later run that learns the other date doesn't apply it again
+    const again = applySplits(pick, [{ date: '2026-12-01', from: 35, to: 1 }], '2026-12-10');
+    expect(again.applied).toHaveLength(0);
+  });
+
+  test('legacy milestone near the split date is left alone when it may be pre-split', () => {
+    // 30d snapshot ran on or after Jan 31, pre-market, so its quote could be
+    // from Jan 28-30; a Jan 30 split is not certainly before it.
+    const p = { ticker: 'X', entryDate: '2026-01-01', entryPrice: 1, currentPrice: 12, return30d: 5 };
+    const { pick } = applySplits(p, [{ date: '2026-01-30', from: 10, to: 1 }], '2026-12-01');
+    expect(pick.return30d).toBe(5);
+  });
+
   test('leaves picks without an entry price alone', () => {
     const p = lab({ entryPrice: null });
     expect(applySplits(p, KNOWN_SPLITS.LAB, '2026-12-09')).toEqual({ pick: p, applied: [] });
@@ -110,9 +130,29 @@ describe('correctStoredPick', () => {
     expect(correctStoredPick(before)).toBe(before);
   });
 
+  test('a pre-market update on the ex-date holds the prior close, so it is not adjusted', () => {
+    const exDay = lab({ currentPrice: 0.66, currentReturn: 8.2, lastUpdated: '2026-11-30T11:05:00Z' });
+    expect(correctStoredPick(exDay)).toBe(exDay);
+  });
+
+  test('uses priceDate when the row has one', () => {
+    const p = lab({ priceDate: '2026-11-30', lastUpdated: '2026-11-30T11:05:00Z' });
+    expect(correctStoredPick(p).currentReturn).toBeCloseTo(8.29, 2);
+  });
+
   test('returns tickers with no known split unchanged', () => {
     const p = { ticker: 'AAPL', entryDate: '2026-01-01', entryPrice: 100, currentPrice: 110, currentReturn: 10 };
     expect(correctStoredPick(p)).toBe(p);
+  });
+});
+
+describe('quoteTradingDate', () => {
+  test('dates a Finnhub quote by its New York trading day', () => {
+    // 2026-12-08 21:00 UTC = 4pm ET Dec 8
+    expect(quoteTradingDate({ timestamp: Date.parse('2026-12-08T21:00:00Z') / 1000 })).toBe('2026-12-08');
+  });
+  test('without a timestamp, assumes the previous day', () => {
+    expect(quoteTradingDate({ price: 1 }, new Date('2026-12-09T11:00:00Z'))).toBe('2026-12-08');
   });
 });
 
@@ -120,6 +160,8 @@ describe('looksLikeSplitJump', () => {
   test('flags split-sized moves and ignores ordinary ones', () => {
     expect(looksLikeSplitJump(0.66, 23.12)).toBe(true);
     expect(looksLikeSplitJump(100, 50)).toBe(true);
+    expect(looksLikeSplitJump(90, 60)).toBe(true); // 3-for-2
+    expect(looksLikeSplitJump(80, 60)).toBe(true); // 4-for-3
     expect(looksLikeSplitJump(100, 112)).toBe(false);
     expect(looksLikeSplitJump(null, 10)).toBe(false);
   });
