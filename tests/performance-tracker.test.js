@@ -42,6 +42,7 @@ jest.mock('../lib/price-helper', () => ({
   getHistoricalPrices: jest.fn().mockResolvedValue({ prices: [] }),
   getPriceAtDate: jest.fn().mockResolvedValue(null),
   get52WeekRange: jest.fn().mockResolvedValue(null),
+  getSplits: jest.fn().mockResolvedValue({ splits: [], source: 'none' }),
 }));
 
 // ── Mock pick-filters ──
@@ -69,7 +70,7 @@ jest.mock('../lib/signal-scorer', () => ({
 
 // ── Load modules under test ──
 
-const { getQuote, calculateReturn } = require('../lib/price-helper');
+const { getQuote, calculateReturn, getSplits } = require('../lib/price-helper');
 const {
   recordNewPicks,
   updateAllReturns,
@@ -435,5 +436,97 @@ describe('calculateReturn edge cases', () => {
     expect(result).not.toBeNull();
     expect(result.returnPct).toBeCloseTo(6.67, 1);
     expect(result.isPositive).toBe(true);
+  });
+});
+
+// ═══════════════════════════════════════
+//  Stock splits
+// ═══════════════════════════════════════
+
+function pipelineSetCalls() {
+  return mockKv.pipeline.mock.results.flatMap(r => r.value.set.mock.calls);
+}
+
+describe('split adjustment', () => {
+  const labId = 'pick:LAB:2026-11-24:000999';
+  const labPick = () => ({
+    ticker: 'LAB',
+    entryPrice: 0.61,
+    entryDate: '2026-11-24',
+    ownerCik: '000999',
+    currentPrice: 23.12,
+    currentReturn: 3690.16,
+    return30d: null,
+    return60d: null,
+    return90d: null,
+    lastUpdated: '2026-12-08T11:05:00.000Z',
+  });
+
+  test('updateAllReturns restates LAB after its 1-for-35 reverse split', async () => {
+    mockKv.zrange.mockResolvedValue([labId]);
+    mockKv.get.mockImplementation(async key => (key === labId ? labPick() : null));
+    getQuote.mockResolvedValue({ price: 23.12 });
+
+    expect(await updateAllReturns()).toBe(1);
+
+    const write = pipelineSetCalls().find(c => c[0] === labId);
+    expect(write).toBeDefined();
+    const saved = write[1];
+    expect(saved.entryPriceRaw).toBe(0.61);
+    expect(saved.entryPrice).toBeCloseTo(21.35, 6);
+    expect(saved.currentReturn).toBeCloseTo(8.29, 2);
+    expect(saved.splitsApplied).toEqual([{ date: '2026-11-30', from: 35, to: 1 }]);
+    // Known split, no jump since the last stored price → no API lookup
+    expect(getSplits).not.toHaveBeenCalled();
+  });
+
+  test('a split-sized jump triggers a lookup, applies it and caches it', async () => {
+    const id = 'pick:ZZZ:2026-10-01:000123';
+    const pick = {
+      ticker: 'ZZZ', entryPrice: 1, entryDate: '2026-10-01', ownerCik: '000123',
+      currentPrice: 1.1, currentReturn: 10, return30d: 5, return30dAt: '2026-11-02',
+      return60d: null, return90d: null, lastUpdated: '2026-12-08T11:00:00.000Z',
+    };
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.get.mockImplementation(async key => (key === id ? pick : null));
+    getQuote.mockResolvedValue({ price: 11.5 }); // 1-for-10 reverse split overnight
+    getSplits.mockResolvedValueOnce({ splits: [{ date: '2026-12-09', from: 10, to: 1 }], source: 'finnhub' });
+
+    await updateAllReturns();
+
+    expect(getSplits).toHaveBeenCalledWith('ZZZ', '2026-10-01', expect.any(String));
+    const saved = pipelineSetCalls().find(c => c[0] === id)[1];
+    expect(saved.entryPrice).toBe(10);
+    expect(saved.currentReturn).toBe(15);
+    expect(saved.return30d).toBe(5); // snapshotted before the split, left alone
+    expect(mockKv.set).toHaveBeenCalledWith('meta:splits:ZZZ', expect.objectContaining({
+      splits: [{ date: '2026-12-09', from: 10, to: 1 }],
+    }));
+  });
+
+  test('ordinary moves do not trigger a split lookup', async () => {
+    const id = 'pick:AAPL:2026-10-01:000111';
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.get.mockImplementation(async () => ({
+      ticker: 'AAPL', entryPrice: 100, entryDate: '2026-10-01', currentPrice: 110,
+      currentReturn: 10, return30d: null, return60d: null, return90d: null, lastUpdated: '2026-12-08T11:00:00Z',
+    }));
+    getQuote.mockResolvedValue({ price: 112 });
+
+    await updateAllReturns();
+    expect(getSplits).not.toHaveBeenCalled();
+  });
+
+  test('generateScorecard corrects LAB even before the daily update re-saves it', async () => {
+    mockKv.zrange.mockResolvedValue([labId, 'pick:B:2026-11-24:002']);
+    mockKv.mget.mockResolvedValue([
+      labPick(),
+      { ticker: 'B', entryPrice: 10, entryDate: '2026-11-24', currentPrice: 10.5, currentReturn: 5, return30d: null, return60d: null, return90d: null },
+    ]);
+
+    const sc = await generateScorecard();
+    expect(sc.avgReturn).toBeCloseTo((8.29 + 5) / 2, 1);
+    expect(sc.bestPick.ticker).toBe('LAB');
+    expect(sc.bestPick.returnPct).toBeCloseTo(8.29, 2);
   });
 });
