@@ -43,7 +43,9 @@ module.exports = async function handler(req, res) {
 
     // ── Step 1: Fetch recent Form 4 filings ──
     console.log('[1/6] Fetching afternoon filings from EDGAR...');
-    const filingIndex = await fetchRecentFilingsFromFeed(50);
+    // No EFTS retries here: this function has a 60s limit and only feeds
+    // social snippets. The morning digest is the one that retries.
+    const filingIndex = await fetchRecentFilingsFromFeed(50, { retryDelaysMs: [] });
     console.log(`  Found ${filingIndex.length} filings in index`);
 
     if (filingIndex.length === 0) {

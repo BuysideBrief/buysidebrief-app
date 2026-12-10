@@ -273,7 +273,7 @@ async function run() {
       if (callCount === 1) return makeErrorResponse(429);
       return makeErrorResponse(404);
     };
-    const results = await fetchRecentFilingsFromFeed(5);
+    const results = await fetchRecentFilingsFromFeed(5, { retryDelaysMs: [0, 0] });
     // Should not throw, returns empty array from failed fallback
     assert.ok(Array.isArray(results));
   });
@@ -293,7 +293,7 @@ async function run() {
 
   await test('fetchRecentFilingsFromFeed — fetch throws returns empty array', async () => {
     fetchHandler = () => { throw new Error('AbortError: The operation was aborted'); };
-    const results = await fetchRecentFilingsFromFeed(5);
+    const results = await fetchRecentFilingsFromFeed(5, { retryDelaysMs: [0, 0] });
     assert.ok(Array.isArray(results));
     assert.strictEqual(results.length, 0);
   });
@@ -398,6 +398,59 @@ async function run() {
     const result = await fetchAndParseForm4({ cik: '', accessionNumber: '' });
     assert.strictEqual(result, null);
     assert.strictEqual(fetchCalls.length, 0); // should not even attempt fetch
+  });
+
+  await test('fetchRecentFilingsFromFeed — retries EFTS after an error and returns hits', async () => {
+    let eftsCalls = 0;
+    fetchHandler = (url) => {
+      if (String(url).includes('efts.sec.gov')) {
+        eftsCalls++;
+        if (eftsCalls === 1) return makeErrorResponse(503);
+        if (eftsCalls === 2) return makeOkResponse({ hits: { total: { value: 0 }, hits: [] } }, 'application/json');
+        return makeOkResponse({
+          hits: {
+            total: { value: 1 },
+            hits: [{
+              _id: '0000097745-26-000186:wk-form4.xml',
+              _source: { ciks: ['0001216055', '0000097745'], display_names: ['CASPER MARC N'], file_date: '2026-12-10' },
+            }],
+          },
+        }, 'application/json');
+      }
+      return makeErrorResponse(404);
+    };
+    const results = await fetchRecentFilingsFromFeed(5, { retryDelaysMs: [0, 0] });
+    assert.strictEqual(eftsCalls, 3);
+    assert.strictEqual(results.length, 1);
+    assert.strictEqual(results[0].accessionNumber, '0000097745-26-000186');
+    // never touched the daily index
+    assert.ok(fetchCalls.every(([u]) => String(u).includes('efts.sec.gov')));
+  });
+
+  await test('fetchRecentFilingsFromFeed — EFTS empty every time falls back to daily index with correct accession', async () => {
+    const idx = [
+      'Description:           Daily Index of EDGAR Dissemination Feed by Form Type',
+      '',
+      'Form Type   Company Name                                                  CIK         Date Filed  File Name',
+      '---------------------------------------------------------------------------------------------------------------------------------------------',
+      '4           THERMO FISHER SCIENTIFIC INC.                                 97745       20261209    edgar/data/97745/0000097745-26-000186.txt',
+      '10-K        SOMETHING ELSE INC                                            12345       20261209    edgar/data/12345/0000012345-26-000001.txt',
+    ].join('\n');
+    let eftsCalls = 0;
+    fetchHandler = (url) => {
+      if (String(url).includes('efts.sec.gov')) {
+        eftsCalls++;
+        return makeOkResponse({ hits: { total: { value: 0 }, hits: [] } }, 'application/json');
+      }
+      if (String(url).includes('form20')) return makeOkResponse(idx, 'text/plain');
+      return makeErrorResponse(404);
+    };
+    const results = await fetchRecentFilingsFromFeed(1, { retryDelaysMs: [0, 0] });
+    assert.strictEqual(eftsCalls, 3);
+    assert.strictEqual(results.length, 1);
+    assert.strictEqual(results[0].accessionNumber, '0000097745-26-000186');
+    assert.strictEqual(results[0].cik, '97745');
+    assert.strictEqual(results[0].formType, '4');
   });
 
   // ── Summary ──

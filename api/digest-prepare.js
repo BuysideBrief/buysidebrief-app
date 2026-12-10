@@ -8,6 +8,9 @@
  * digest:prepared:{date}:complete LAST as the all-clear marker.
  *
  * Cron: weekdays 11:00 UTC. /api/digest-send fires at 11:08 UTC.
+ * Second-chance cron: 11:25 UTC (send at 11:35). A cron run skips when today's
+ * :complete marker already exists, so the second run only does work when the
+ * first one came back empty or failed (e.g. EDGAR returned nothing, Dec 10 2026).
  *
  * Manual triggers:
  *   /api/digest-prepare?send=true   — explicit run (cron-equivalent)
@@ -43,7 +46,19 @@ module.exports = async function handler(req, res) {
       ? makeNoopRedis()
       : getRedisOrNoop();
 
+    if (isCron && !isDry) {
+      const already = await redis.get(preparedKeys(date).complete);
+      if (already) {
+        console.log(`[digest-prepare] ${preparedKeys(date).complete} already set — skipping cron re-run`);
+        return res.status(200).json({ success: true, date, alreadyPrepared: true });
+      }
+    }
+
     const result = await prepare({ redis, date });
+
+    if (result.empty) {
+      console.warn(`[digest-prepare] EDGAR returned no filings for ${date} — nothing prepared, no email will send unless a later run succeeds`);
+    }
 
     return res.status(200).json({
       success: true,

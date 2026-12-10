@@ -9,6 +9,14 @@
       "schedule": "8 11 * * 1-5"
     },
     {
+      "path": "/api/digest-prepare",
+      "schedule": "25 11 * * 1-5"
+    },
+    {
+      "path": "/api/digest-send",
+      "schedule": "35 11 * * 1-5"
+    },
+    {
       "path": "/api/send-weekly",
       "schedule": "30 13 * * 6"
     },
