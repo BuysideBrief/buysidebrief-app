@@ -60,6 +60,29 @@ async function main() {
   assert.equal(calls.storeIssue.length, 1, 'archive storeIssue called only once total');
   assert.equal(calls.recordHeadlinePick.length, 1, 'recordHeadlinePick called only once total');
 
+  // Fourth: an earlier attempt reached Resend but :sent never landed. The
+  // cron path (skipIfAttempted) must NOT re-send; a manual send still can.
+  {
+    const date2 = '2026-04-29';
+    const redis2 = makeFakeRedis();
+    await prepare({ redis: redis2, date: date2, log: () => {} });
+    const keys2 = sentKeys(date2);
+    await redis2.set(keys2.attempted, JSON.stringify({ attemptedAt: 'x' }));
+    const before = calls.sendDigest.length;
+
+    const cronRetry = await send({ redis: redis2, date: date2, dryRun: false, skipIfAttempted: true, log: () => {} });
+    assert.equal(cronRetry.ok, false, 'cron retry refuses');
+    assert.equal(cronRetry.error, 'send-attempt-unconfirmed');
+    assert.equal(calls.sendDigest.length, before, 'Resend NOT called by cron retry after an unconfirmed attempt');
+
+    const manual = await send({ redis: redis2, date: date2, dryRun: false, log: () => {} });
+    assert.equal(manual.sent, true, 'manual send still goes');
+    assert.equal(calls.sendDigest.length, before + 1, 'manual send calls Resend once');
+  }
+
+  // Fifth: a normal live send writes the attempted marker before Resend.
+  assert.ok(redis._store.has(keys.attempted), 'digest:send-attempted:{date} set on a live send');
+
   console.log('OK — digest-send-idempotent.test.js');
 }
 

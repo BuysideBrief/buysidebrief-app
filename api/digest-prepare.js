@@ -47,7 +47,12 @@ module.exports = async function handler(req, res) {
       : getRedisOrNoop();
 
     if (isCron && !isDry) {
-      const already = await redis.get(preparedKeys(date).complete);
+      let already = null;
+      try {
+        already = await redis.get(preparedKeys(date).complete);
+      } catch (e) {
+        console.error(`[digest-prepare] could not read :complete marker (running anyway): ${e.message}`);
+      }
       if (already) {
         console.log(`[digest-prepare] ${preparedKeys(date).complete} already set — skipping cron re-run`);
         return res.status(200).json({ success: true, date, alreadyPrepared: true });

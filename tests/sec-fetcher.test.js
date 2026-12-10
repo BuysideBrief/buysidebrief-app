@@ -434,6 +434,8 @@ async function run() {
       'Form Type   Company Name                                                  CIK         Date Filed  File Name',
       '---------------------------------------------------------------------------------------------------------------------------------------------',
       '4           THERMO FISHER SCIENTIFIC INC.                                 97745       20261209    edgar/data/97745/0000097745-26-000186.txt',
+      '4           CASPER MARC N                                                 1216055     20261209    edgar/data/1216055/0000097745-26-000186.txt',
+      '4           ACME CORP                                                     55555       20261209    edgar/data/55555/0000055555-26-000009.txt',
       '10-K        SOMETHING ELSE INC                                            12345       20261209    edgar/data/12345/0000012345-26-000001.txt',
     ].join('\n');
     let eftsCalls = 0;
@@ -445,9 +447,10 @@ async function run() {
       if (String(url).includes('form20')) return makeOkResponse(idx, 'text/plain');
       return makeErrorResponse(404);
     };
-    const results = await fetchRecentFilingsFromFeed(1, { retryDelaysMs: [0, 0] });
+    const results = await fetchRecentFilingsFromFeed(2, { retryDelaysMs: [0, 0] });
     assert.strictEqual(eftsCalls, 3);
-    assert.strictEqual(results.length, 1);
+    assert.strictEqual(results.length, 2, 'duplicate per-filer row is dropped');
+    assert.strictEqual(results[1].accessionNumber, '0000055555-26-000009');
     assert.strictEqual(results[0].accessionNumber, '0000097745-26-000186');
     assert.strictEqual(results[0].cik, '97745');
     assert.strictEqual(results[0].formType, '4');

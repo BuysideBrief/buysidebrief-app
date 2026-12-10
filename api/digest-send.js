@@ -44,7 +44,13 @@ module.exports = async function handler(req, res) {
 
   try {
     const redis = getRedisOrNoop();
-    const result = await send({ redis, date, dryRun: isDry });
+    // Cron runs (11:08 and the 11:35 second chance) never retry a send that
+    // already reached Resend unconfirmed; a manual ?send=true still can.
+    const result = await send({ redis, date, dryRun: isDry, skipIfAttempted: isCron && !isManualSend });
+
+    if (result.ok === false && result.error === 'send-attempt-unconfirmed') {
+      console.warn(`[digest-send] ${result.message}`);
+    }
 
     if (result.ok === false && result.error === 'prepared-payload-missing') {
       return res.status(409).json({
