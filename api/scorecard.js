@@ -6,7 +6,7 @@
  * Cached in Redis for 1 hour to avoid recomputing on every page load.
  */
 
-const { generateScorecard, getAllCeoProfiles } = require('../lib/performance-tracker');
+const { generateScorecard, getReconciledCeoProfiles } = require('../lib/performance-tracker');
 const { getRedisOrNoop } = require('../lib/redis');
 const { getNotableForRange } = require('../lib/notable');
 
@@ -24,7 +24,8 @@ module.exports = async function handler(req, res) {
 
     const [scorecard, ceoProfiles, signalReportCard, tierPerformance, decayCurve, seasonality, funnel, notable] = await Promise.all([
       generateScorecard(),
-      getAllCeoProfiles(),
+      // Reconciled with the pick records, so split and entry price corrections show here too
+      getReconciledCeoProfiles(),
       redis.get('meta:signal-report-card'),
       redis.get('meta:tier-performance'),
       redis.get('meta:decay-curve'),

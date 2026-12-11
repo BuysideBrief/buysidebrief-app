@@ -22,19 +22,38 @@ describe('validateEntryPrice', () => {
     expect(result.source).toBe('filing_verified');
   });
 
-  test('accepts entry price with significant but plausible move', () => {
-    // Stock went from $50 to $100 (100% gain) — aggressive but possible
-    const result = validateEntryPrice(50, 100, null);
-    expect(result.price).toBe(50);
-    expect(result.suspicious).toBe(false);
+  test('accepts the edges of the 25% band', () => {
+    expect(validateEntryPrice(75, 100, null).source).toBe('filing_verified');
+    expect(validateEntryPrice(133, 100, null).source).toBe('filing_verified');
   });
 
-  test('rejects entry price wildly below current (PSA case)', () => {
-    // $PSA: entry $44.54 vs current $277 — clearly wrong
+  test('uses the market price when the filing price is 50% below it', () => {
+    // The trade is days old at most; a 2x gap means the wrong price, not a real move
+    const result = validateEntryPrice(50, 100, null);
+    expect(result.price).toBe(100);
+    expect(result.suspicious).toBe(true);
+    expect(result.source).toBe('market_at_pick');
+    expect(result.originalPrice).toBe(50);
+  });
+
+  test('uses the market price for the PSA case', () => {
+    // $PSA: entry $44.54 vs current $277 — clearly wrong, and the pick still gets a price
     const result = validateEntryPrice(44.54, 277.33, { transactions: [] });
     expect(result.suspicious).toBe(true);
-    expect(result.price).toBe(null); // No good fallback
-    expect(result.source).toBe('excluded');
+    expect(result.price).toBe(277.33);
+    expect(result.source).toBe('market_at_pick');
+  });
+
+  test('uses the market price for the AUGO case (IPO-style price)', () => {
+    const result = validateEntryPrice(19.11, 56.58, { transactions: [] });
+    expect(result.price).toBe(56.58);
+    expect(result.source).toBe('market_at_pick');
+  });
+
+  test('uses the market price for the LIF case instead of dropping the pick', () => {
+    // Dec 11: $2.53 vs $38.77 used to store no entry price at all
+    const result = validateEntryPrice(2.53, 38.77, { transactions: [] });
+    expect(result.price).toBe(38.77);
   });
 
   test('finds corrected price from other transactions', () => {
@@ -50,17 +69,36 @@ describe('validateEntryPrice', () => {
     expect(result.source).toBe('filing_corrected');
   });
 
-  test('handles missing entry price', () => {
-    const result = validateEntryPrice(null, 100, null);
-    expect(result.price).toBe(null);
-    expect(result.suspicious).toBe(true);
-    expect(result.source).toBe('missing');
+  test('skips other transactions that are also outside the band', () => {
+    const filing = {
+      transactions: [
+        { isOpenMarketBuy: true, pricePerShare: 44.54, shares: 10, totalValue: 445.40 },
+        { isOpenMarketBuy: true, pricePerShare: 150, shares: 1000, totalValue: 150000 },
+      ],
+    };
+    const result = validateEntryPrice(44.54, 277.33, filing);
+    expect(result.price).toBe(277.33);
+    expect(result.source).toBe('market_at_pick');
   });
 
-  test('handles zero entry price', () => {
-    const result = validateEntryPrice(0, 100, null);
-    expect(result.price).toBe(null);
+  test('missing entry price with a quote uses the market price', () => {
+    const result = validateEntryPrice(null, 100, null);
+    expect(result.price).toBe(100);
     expect(result.suspicious).toBe(true);
+    expect(result.source).toBe('market_at_pick');
+    expect(result.originalPrice).toBe(null);
+  });
+
+  test('zero entry price with a quote uses the market price', () => {
+    const result = validateEntryPrice(0, 100, null);
+    expect(result.price).toBe(100);
+    expect(result.suspicious).toBe(true);
+  });
+
+  test('missing entry price and no quote stays missing', () => {
+    const result = validateEntryPrice(null, null, null);
+    expect(result.price).toBe(null);
+    expect(result.source).toBe('missing');
   });
 
   test('handles missing current price — passes through unverified', () => {
@@ -70,10 +108,9 @@ describe('validateEntryPrice', () => {
     expect(result.source).toBe('filing_unverified');
   });
 
-  test('accepts entry price above current (stock dropped)', () => {
-    // Stock dropped from $150 to $100 — that's a -33% loss, normal
-    const result = validateEntryPrice(150, 100, null);
-    expect(result.price).toBe(150);
+  test('accepts entry price above current (stock dropped 20%)', () => {
+    const result = validateEntryPrice(125, 100, null);
+    expect(result.price).toBe(125);
     expect(result.suspicious).toBe(false);
   });
 
@@ -81,6 +118,7 @@ describe('validateEntryPrice', () => {
     // Entry $1000 vs current $100 — something's wrong
     const result = validateEntryPrice(1000, 100, { transactions: [] });
     expect(result.suspicious).toBe(true);
+    expect(result.price).toBe(100);
   });
 });
 
@@ -155,6 +193,17 @@ describe('getBestEntryPrice', () => {
 
   test('returns null for empty transactions', () => {
     expect(getBestEntryPrice({ transactions: [] })).toBe(null);
+  });
+
+  test('keeps four decimals for a stock under $1', () => {
+    const filing = {
+      transactions: [
+        { isOpenMarketBuy: true, pricePerShare: 0.0487, shares: 1000 },
+        { isOpenMarketBuy: true, pricePerShare: 0.0501, shares: 1000 },
+      ],
+    };
+    // Rounding to cents would give $0.05 (or $0.03 in the STCB case)
+    expect(getBestEntryPrice(filing)).toBe(0.0494);
   });
 });
 
