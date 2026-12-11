@@ -36,13 +36,14 @@ process.env.UPSTASH_REDIS_REST_TOKEN = 'fake-token';
 jest.mock('../lib/price-helper', () => ({
   getQuote: jest.fn().mockResolvedValue(null),
   getSplits: jest.fn().mockResolvedValue({ splits: [], source: 'none' }),
+  getPriceAtDate: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock('../lib/signal-scorer', () => ({
   formatValue: jest.fn(v => `${v}`),
 }));
 
-const { getQuote } = require('../lib/price-helper');
+const { getQuote, getPriceAtDate } = require('../lib/price-helper');
 const {
   recordNewPicks,
   updateAllReturns,
@@ -81,6 +82,7 @@ beforeEach(() => {
   mockKv.mget.mockResolvedValue([]);
   mockKv.smembers.mockResolvedValue([]);
   getQuote.mockResolvedValue(null);
+  getPriceAtDate.mockResolvedValue(null);
   nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-14T11:08:00Z'));
 });
 afterEach(() => nowSpy.mockRestore());
@@ -263,36 +265,73 @@ describe('updateAllReturns', () => {
     expect(saved.currentReturn).toBeCloseTo(((37.01 - 38.77) / 38.77) * 100, 2);
   });
 
-  test('a recent unverified entry far from the market is replaced on the first update', async () => {
+  const unverified = (ticker, entryPrice, extra = {}) => ({
+    ticker, entryDate: '2026-12-11', entryPrice, entryPriceSource: entryPrice ? 'filing_unverified' : 'missing',
+    currentPrice: null, currentReturn: null, return30d: null, return60d: null, return90d: null, ...extra,
+  });
+
+  test('a recent unverified entry far from the close before the pick is replaced by that close', async () => {
     const id = 'pick:NEWX:2026-12-11:1';
     mockKv.zrange.mockResolvedValue([id]);
-    mockKv.get.mockImplementation(async key => (key === id ? {
-      ticker: 'NEWX', entryDate: '2026-12-11', entryPrice: 2.5, entryPriceSource: 'filing_unverified',
-      currentPrice: null, currentReturn: null, return30d: null, return60d: null, return90d: null,
-    } : null));
+    mockKv.get.mockImplementation(async key => (key === id ? unverified('NEWX', 2.5) : null));
+    getPriceAtDate.mockResolvedValue({ date: '2026-12-10', close: 9 });
     getQuote.mockResolvedValue({ price: 10 });
 
     await updateAllReturns();
+    expect(getPriceAtDate).toHaveBeenCalledWith('NEWX', '2026-12-10');
     const saved = pipelineSetCalls().find(c => c[0] === id)[1];
-    expect(saved.entryPrice).toBe(10);
+    expect(saved.entryPrice).toBe(9);
     expect(saved.entryPriceFiling).toBe(2.5);
-    expect(saved.entryPriceSource).toBe('market_first_update');
-    expect(saved.currentReturn).toBe(0);
+    expect(saved.entryPriceSource).toBe('market_prior_close');
+    expect(saved.entryPriceAsOf).toBeUndefined();
+    expect(saved.currentReturn).toBeCloseTo(11.11, 2);
   });
 
-  test('a recent unverified entry near the market is kept and marked verified', async () => {
+  test('a filing price near the close before the pick is kept even if the stock moved since', async () => {
     const id = 'pick:NEWY:2026-12-11:1';
     mockKv.zrange.mockResolvedValue([id]);
-    mockKv.get.mockImplementation(async key => (key === id ? {
-      ticker: 'NEWY', entryDate: '2026-12-11', entryPrice: 9.5, entryPriceSource: 'filing_unverified',
-      currentPrice: null, currentReturn: null, return30d: null, return60d: null, return90d: null,
-    } : null));
-    getQuote.mockResolvedValue({ price: 10 });
+    mockKv.get.mockImplementation(async key => (key === id ? unverified('NEWY', 9.5) : null));
+    getPriceAtDate.mockResolvedValue({ date: '2026-12-10', close: 10 });
+    getQuote.mockResolvedValue({ price: 16 }); // +60% after the issue: a real move
 
     await updateAllReturns();
     const saved = pipelineSetCalls().find(c => c[0] === id)[1];
     expect(saved.entryPrice).toBe(9.5);
     expect(saved.entryPriceSource).toBe('filing_verified');
+  });
+
+  test('without the close before the pick, an unverified filing price is left for the next run', async () => {
+    const id = 'pick:NEWW:2026-12-11:1';
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.get.mockImplementation(async key => (key === id ? unverified('NEWW', 2.5) : null));
+    getQuote.mockResolvedValue({ price: 10 });
+
+    await updateAllReturns();
+    const saved = pipelineSetCalls().find(c => c[0] === id)[1];
+    expect(saved.entryPrice).toBe(2.5);
+    expect(saved.entryPriceSource).toBe('filing_unverified');
+  });
+
+  test('a pick with no entry and no close falls back to today\'s quote, and a split before it is not applied again', async () => {
+    const id = 'pick:LAB:2026-11-26:1';
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.get.mockImplementation(async key => (key === id ? { ...unverified('LAB', null), entryDate: '2026-11-26' } : null));
+    // Dec 1 run: quote is Nov 30's close, after LAB's 1-for-35 split on Nov 30
+    nowSpy.mockReturnValue(Date.parse('2026-12-01T11:08:00Z'));
+    getQuote.mockResolvedValue({ price: 3.5, timestamp: Date.parse('2026-11-30T20:00:00Z') / 1000 });
+
+    await updateAllReturns();
+    const saved = pipelineSetCalls().find(c => c[0] === id)[1];
+    expect(saved.entryPrice).toBe(3.5);
+    expect(saved.entryPriceSource).toBe('market_first_update');
+    expect(saved.entryPriceAsOf).toBe('2026-11-30');
+    expect(saved.splitsApplied).toBeUndefined();
+
+    // Read time: the known split must not be applied on top
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.mget.mockResolvedValue([{ ...saved, currentPrice: 3.6, currentReturn: 2.86, priceDate: '2026-12-01' }]);
+    const sc = await generateScorecard();
+    expect(sc.bestPick.returnPct).toBeCloseTo(2.86, 2);
   });
 
   test('an old pick without a source is not re-checked against today\'s price', async () => {
@@ -322,7 +361,22 @@ describe('updateAllReturns', () => {
     getQuote.mockResolvedValue({ price: 11 });
 
     await updateAllReturns();
-    expect(getQuote.mock.calls.map(c => c[0])).toEqual(['CCC', 'BBB', 'AAA']);
+    // CCC has never had a price two months on (likely delisted), so it goes last
+    expect(getQuote.mock.calls.map(c => c[0])).toEqual(['BBB', 'AAA', 'CCC']);
+  });
+
+  test('a new pick waiting for its first price goes first', async () => {
+    const ids = ['pick:AAA:2026-10-01:1', 'pick:DDD:2026-12-11:1'];
+    const rows = {
+      [ids[0]]: { ticker: 'AAA', entryDate: '2026-10-01', entryPrice: 10, lastUpdated: '2026-08-20T11:09:00Z' },
+      [ids[1]]: { ticker: 'DDD', entryDate: '2026-12-11', entryPrice: 10, entryPriceSource: 'filing_verified', lastUpdated: null },
+    };
+    mockKv.zrange.mockResolvedValue(ids);
+    mockKv.get.mockImplementation(async key => rows[key] || null);
+    getQuote.mockResolvedValue({ price: 11 });
+
+    await updateAllReturns();
+    expect(getQuote.mock.calls.map(c => c[0])).toEqual(['DDD', 'AAA']);
   });
 });
 
