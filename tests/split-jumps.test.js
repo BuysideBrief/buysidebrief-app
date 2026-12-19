@@ -81,7 +81,7 @@ describe('BFRG 1-for-10 reverse split', () => {
     expect(out.return30d).toBe(-10.09); // measured before the split
   });
 
-  test('no longer headlines the scorecard', async () => {
+  test('scorecard uses the restated return (best pick is OKTA, BFRG is worst)', async () => {
     const other = { ticker: 'OKTA', entryDate: '2026-04-21', entryPrice: 72.04, currentPrice: 196.28, currentReturn: 172.46, return30d: null, return60d: null, return90d: null };
     mockKv.zrange.mockResolvedValue([bfrgId, 'pick:OKTA:2026-04-21:1']);
     mockKv.mget.mockImplementation(async (...keys) =>
@@ -180,12 +180,48 @@ describe('unexplained split-sized jumps', () => {
     jest.clearAllMocks();
     mockKv.zrange.mockResolvedValue([id]);
     mockKv.get.mockImplementation(async key => (key === id ? { ...base, currentPrice: 50 } : null));
-    mockKv.mget.mockResolvedValue([first]);
+    const earlier = addDays(first.jumpAt, -3);
+    mockKv.mget.mockResolvedValue([{ ...first, jumpAt: earlier }]);
     getQuote.mockResolvedValue({ price: 50 });
     getSplits.mockResolvedValueOnce({ splits: [], source: 'alphavantage' });
 
     await updateAllReturns();
     const second = mockKv.set.mock.calls.find(c => c[0] === 'meta:splits:YYY')[1];
-    expect(second.jumpAt).toBe(first.jumpAt);
+    expect(second.jumpAt).toBe(earlier); // kept, not reset to today
+    expect(second.jumpRatio).toBe(10);
+  });
+
+  test('a split found on the jump day is stored with the jump and explains it', async () => {
+    const id = 'pick:XXX:2026-10-01:000125';
+    mockKv.zrange.mockResolvedValue([id]);
+    mockKv.get.mockImplementation(async key => (key === id ? {
+      ticker: 'XXX', entryPrice: 1, entryDate: '2026-10-01', currentPrice: 1,
+      currentReturn: 0, return30d: null, return60d: null, return90d: null, lastUpdated: '2026-12-08T11:00:00Z',
+    } : null));
+    getQuote.mockResolvedValue({ price: 10 });
+    getSplits.mockResolvedValueOnce({ splits: [{ date: addDays(today, -1), from: 10, to: 1 }], source: 'finnhub' });
+
+    await updateAllReturns();
+    const meta = mockKv.set.mock.calls.find(c => c[0] === 'meta:splits:XXX')[1];
+    expect(meta.jumpAt).toBe(today);
+    expect(meta.recheckUntil).toBeUndefined();
+    expect(hasUnexplainedJump('XXX', meta, today)).toBe(false);
+  });
+
+  test('a real move smaller than 1.9x stays in the headline', () => {
+    expect(hasUnexplainedJump('QQQX', { splits: [], jumpAt: '2026-12-15', jumpRatio: 1.6 }, '2026-12-19')).toBe(false);
+    expect(hasUnexplainedJump('QQQX', { splits: [], jumpAt: '2026-12-15', jumpRatio: 0.7 }, '2026-12-19')).toBe(false);
+    expect(hasUnexplainedJump('QQQX', { splits: [], jumpAt: '2026-12-15', jumpRatio: 4.2 }, '2026-12-19')).toBe(true);
+    expect(hasUnexplainedJump('QQQX', { splits: [], jumpAt: '2026-12-15', jumpRatio: 0.3 }, '2026-12-19')).toBe(true);
+  });
+
+  test('a malformed cached date is ignored, and other tickers are still checked', async () => {
+    expect(jumpDateOf({ recheckUntil: '2026-13-45' })).toBeNull();
+    mockKv.mget.mockResolvedValue([
+      { splits: [], recheckUntil: '2026-13-45' },
+      { splits: [], jumpAt: addDays(today, -1) },
+    ]);
+    const s = await tickersWithUnexplainedJumps([{ ticker: 'BAD' }, { ticker: 'SUS' }], today);
+    expect([...s]).toEqual(['SUS']);
   });
 });
