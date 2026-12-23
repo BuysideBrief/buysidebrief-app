@@ -109,6 +109,30 @@ describe('BFRG 1-for-10 reverse split', () => {
   });
 });
 
+describe('NXTC 1-for-3 reverse split (Avere merger)', () => {
+  // As stored on Dec 23: insider bought at $4.93 on Aug 4; quote $28.00
+  // (scorecard showed +467.95% and named NXTC best pick)
+  const nxtc = () => ({
+    ticker: 'NXTC', entryDate: '2026-08-04', entryPrice: 4.93, ownerCik: '0007777',
+    currentPrice: 28, currentReturn: 467.95, return30d: 42.39, return30dAt: '2026-09-03',
+    return60d: null, return90d: 42.39, return90dAt: '2026-11-02', priceDate: '2026-12-18', lastUpdated: '2026-12-21T11:05:00Z',
+  });
+
+  test('is restated on read: entry $14.79, return about +89%', () => {
+    const out = correctStoredPick(nxtc());
+    expect(out.entryPrice).toBeCloseTo(14.79, 6);
+    expect(out.currentReturn).toBeCloseTo(((28 - 14.79) / 14.79) * 100, 2);
+    expect(out.return30d).toBe(42.39); // measured before the split
+    expect(out.return90d).toBe(42.39);
+  });
+
+  test('a quote from before the ex-date is left alone', () => {
+    const out = correctStoredPick({ ...nxtc(), currentPrice: 7.02, currentReturn: 42.39, priceDate: '2026-12-11' });
+    expect(out.entryPrice).toBe(4.93);
+    expect(out.currentReturn).toBe(42.39);
+  });
+});
+
 describe('unexplained split-sized jumps', () => {
   test('jumpDateOf reads jumpAt, or recheckUntil - 5 for older entries', () => {
     expect(jumpDateOf({ jumpAt: '2026-12-15' })).toBe('2026-12-15');
