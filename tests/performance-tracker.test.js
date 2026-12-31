@@ -375,9 +375,12 @@ describe('generateScorecard', () => {
 
     await generateScorecard();
 
-    // mget should be called once with all pick IDs spread as arguments
-    expect(mockKv.mget).toHaveBeenCalledTimes(1);
-    expect(mockKv.mget).toHaveBeenCalledWith('pick:A:2026-01-01:001', 'pick:B:2026-01-01:002');
+    // Picks are read in one mget with all pick IDs spread as arguments
+    // (a second mget reads the tickers' split records, one batch too)
+    expect(mockKv.mget.mock.calls[0]).toEqual(['pick:A:2026-01-01:001', 'pick:B:2026-01-01:002']);
+    expect(mockKv.mget).toHaveBeenCalledTimes(2);
+    expect(mockKv.mget.mock.calls[1]).toEqual(['meta:splits:A', 'meta:splits:B']);
+    expect(mockKv.get.mock.calls.filter(c => String(c[0]).startsWith('pick:'))).toEqual([]);
   });
 
   test('handles picks with no return data yet', async () => {
