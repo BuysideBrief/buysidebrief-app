@@ -133,6 +133,27 @@ describe('NXTC 1-for-3 reverse split (Avere merger)', () => {
   });
 });
 
+describe('FLD 1-for-25 reverse split', () => {
+  // As stored on Dec 31: director bought at $0.55 on Sep 14; quote $14.95
+  // (scorecard showed +2,618% and lifted the average from about -4.5% to +2.7%)
+  const fld = () => ({
+    ticker: 'FLD', entryDate: '2026-09-14', entryPrice: 0.55, ownerCik: '0008888',
+    currentPrice: 14.95, currentReturn: 2618.18, return30d: null, return60d: null, return90d: null,
+    priceDate: '2026-12-29', lastUpdated: '2026-12-30T11:05:00Z',
+  });
+
+  test('is restated on read: entry $13.75, return about +8.7%', () => {
+    const out = correctStoredPick(fld());
+    expect(out.entryPrice).toBeCloseTo(13.75, 6);
+    expect(out.currentReturn).toBeCloseTo(((14.95 - 13.75) / 13.75) * 100, 2);
+  });
+
+  test('a quote from before the ex-date is left alone', () => {
+    const out = correctStoredPick({ ...fld(), currentPrice: 0.265, currentReturn: -51.82, priceDate: '2026-12-18' });
+    expect(out.entryPrice).toBe(0.55);
+  });
+});
+
 describe('unexplained split-sized jumps', () => {
   test('jumpDateOf reads jumpAt, or recheckUntil - 5 for older entries', () => {
     expect(jumpDateOf({ jumpAt: '2026-12-15' })).toBe('2026-12-15');
